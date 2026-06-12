@@ -87,6 +87,43 @@ def process_plants(plant_slot_types, plant_slot_amounts, tree_grids, grass_grids
                 if amount <= 0.0:
                     plant_slot_types[r, c, s] = -1
 
+            # 各スロットの成長・枯死処理の後に追加
+            # 満杯になったスロットが同グリッドの他スロットを侵食
+            for s in range(slots):
+                pid = plant_slot_types[r, c, s]
+                if pid < 0:
+                    continue
+    
+                # 最大量の90%以上で侵食開始
+                if plant_slot_amounts[r, c, s] < MAX_AMOUNTS[pid] * 0.9:
+                    continue
+    
+                # ランダムに別スロットを1つ選んで侵食を試みる
+                target_s = int(np.random.random() * slots)
+                if target_s == s:
+                    continue
+    
+                target_pid = plant_slot_types[r, c, target_s]
+                if target_pid < 0:
+                    continue  # 空きスロットは侵食不要
+    
+                # 木は草を侵食しやすい（日陰で駆逐）
+                # 草は木を侵食しにくい
+                if IS_TREE[pid] and not IS_TREE[target_pid]:
+                    invasion_power = shade_penalty * 0.3  # 樹冠が強いほど侵食力が高い
+                elif not IS_TREE[pid] and IS_TREE[target_pid]:
+                    invasion_power = 0.02  # 草が木を駆逐するのは稀
+                else:
+                    invasion_power = 0.05  # 同種（草vs草、木vs木）は穏やか
+
+                if np.random.random() < invasion_power:
+                    # 侵食：対象スロットの量を削る
+                    plant_slot_amounts[r, c, target_s] -= plant_slot_amounts[r, c, s] * 0.1
+                    if plant_slot_amounts[r, c, target_s] <= 0.0:
+                        plant_slot_types[r, c, target_s]   = -1
+                        plant_slot_amounts[r, c, target_s] = 0.0
+            
+            
             # 侵入処理（隣接グリッドから植物が広がる）
             for s in range(slots):
                 pid = plant_slot_types[r, c, s]
