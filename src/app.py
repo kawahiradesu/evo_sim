@@ -49,7 +49,8 @@ t_muscle_ratio = np.zeros(MAX_TARO, dtype=np.float32)   # 筋肉タイプ (0.0:�
 
 # 🧬 NEW: 【環境適応・体表系データ（Step 3）】
 t_metabolisms = np.zeros(MAX_TARO, dtype=np.float32)           # 基礎代謝
-t_fat_ratios = np.zeros(MAX_TARO, dtype=np.float32)            # 脂肪蓄積率
+t_fat_ratios = np.zeros(MAX_TARO, dtype=np.float32)            # 脂肪蓄積率（遺伝子：備蓄できる上限を決める）
+t_fat_reserves = np.zeros(MAX_TARO, dtype=np.float32)          # 🦔 NEW: 脂肪備蓄量（状態値：飢餓時に燃焼される）
 t_keratins = np.zeros(MAX_TARO, dtype=np.float32)              # ケラチン量（体表の厚さ）
 t_keratin_types = np.zeros(MAX_TARO, dtype=np.float32)         # ケラチン基底タイプ (0.0:α哺乳類 〜 1.0:β爬虫鳥類)
 t_keratin_complexities = np.zeros(MAX_TARO, dtype=np.float32)  # ケラチン構造の複雑さ (0.0:管/板 〜 1.0:枝分かれ)
@@ -58,6 +59,40 @@ t_nerve_densities = np.zeros(MAX_TARO, dtype=np.float32)       # 神経密集度
 # 🧬 【太郎系データ】の下あたりに追加！
 t_microbiome = np.zeros(MAX_TARO, dtype=np.float32)
 t_cooldowns = np.zeros(MAX_TARO, dtype=np.int32) # 🌟 NEW: 妊娠・交尾のクールダウン
+
+# 🐣 NEW(デモ): 【繁殖期センシティビティ】環境キューへの依存度（0=無関心/日和見繁殖 〜 1=厳密）
+t_photo_sensitivity = np.zeros(MAX_TARO, dtype=np.float32)     # 季節位置（日照量）への依存度
+t_temp_sensitivity = np.zeros(MAX_TARO, dtype=np.float32)      # 気温への依存度
+t_condition_sensitivity = np.zeros(MAX_TARO, dtype=np.float32) # 体調（脂肪備蓄充足率）への依存度
+
+# 🕰️ NEW(デモ): 【繁殖位相（アロクロニック隔離）】系統ごとに好む季節位置（0〜1の円環）。
+# photo_sensitivityが「季節をどれだけ重視するか」なのに対し、breeding_phaseは「どの季節を好むか」。
+# 位相が半年ずれた系統同士はreadyになるタイミングが噛み合わなくなり、出会っても交配が
+# 成立しにくくなる時間的隔離が生まれる（docs/issues.md #006 要因G末尾の追記を参照）。
+t_breeding_phase = np.zeros(MAX_TARO, dtype=np.float32)
+
+# 🦚 NEW(デモ): 【性選択】配偶者選びの好み（0.0=体格重視 〜 1.0=ケラチン装飾重視）
+t_mate_preference = np.zeros(MAX_TARO, dtype=np.float32)
+
+# 🦚 NEW(デモ): 【性選択の相場観】実際に出会ってきた相手の魅力度スコアの経験的な相場観。
+# 母からの一部継承＋出会うたびに後天的に更新される（性的刷り込み、t_microbiomeと同じ
+# 垂直伝播パターン）。calc_mate_acceptance_probability()でこの相場観との相対評価に使う。
+t_mate_expectation = np.zeros(MAX_TARO, dtype=np.float32)
+
+# ♀♂ NEW(デモ): 【性別】生来固定（陸上生物は後天的に性転換しない前提）、出生時に0.5で独立抽選。
+# 親の性別からは継承しない（メンデル遺伝の性染色体分離と同じ扱い）。
+# 0.0=メス（探す側・妊娠コストを払う）、1.0=オス（探される側・複数のメスから選ばれうる）
+t_sex = np.zeros(MAX_TARO, dtype=np.float32)
+
+# 🍽️ NEW(デモ): 【先天的な食性の重み（草・虫・肉の3軸スペクトラム）】
+# 何を消化できるか（酸度・腸長・牙等）とは独立に、何を「食べようとするか」を決める。
+# 人間の双子研究では食嗜好の遺伝率が野菜0.36〜0.54、肉0.44〜0.78程度と報告されており
+# （docs/experiments.md参照）、先天要因が無視できない比重を持つ。3軸合計が常に1になる
+# よう正規化することで「全部に高適性の万能型」を数学的に禁止し、後天的なt_microbiome
+# （腸内環境ドリフト）と半々でブレンドして最終的な採餌試行確率を決める。
+t_diet_pref_grass = np.zeros(MAX_TARO, dtype=np.float32)
+t_diet_pref_bug    = np.zeros(MAX_TARO, dtype=np.float32)
+t_diet_pref_meat   = np.zeros(MAX_TARO, dtype=np.float32)
 
 
 # 🌱 【環境系データ（肉・そして「植物グリッド」）】
@@ -70,6 +105,7 @@ meat_age = np.zeros(MAX_MEAT, dtype=np.int32)
 
 tree_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)  # 🌟 NEW
 grass_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32) # 🌟 NEW
+rotten_wood_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)  # 🪵 NEW: 腐朽木ゾーン（倒木の蓄積量）
 bug_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)
 temperature_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)
 
@@ -86,20 +122,39 @@ t_counts = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.int32)
 t_idx = np.full((GRID_SIZE, GRID_SIZE, 50), -1, dtype=np.int32)
 
 buffer_taro = np.zeros(MAX_TARO * 8, dtype=np.float32)
-buffer_plants = np.zeros(GRID_SIZE * GRID_SIZE * 2, dtype=np.float32) # 🌟 NEW: 植物の濃淡を送るバッファ
+buffer_plants = np.zeros(GRID_SIZE * GRID_SIZE * 3, dtype=np.float32) # 🌟 NEW: 木・草・腐朽木の濃淡を送るバッファ
 buffer_meat = np.zeros(MAX_MEAT * 2, dtype=np.float32)
 death_stats = np.zeros(4, dtype=np.int64)
+# 🔬 TEMP(調査用・後で削除): 死因×食性カテゴリの内訳（行=草食/虫食/肉食/雑食、列=寿命/餓死/被食）
+death_stats_by_diet = np.zeros((4, 3), dtype=np.int64)
+next_taro_slot = np.zeros(1, dtype=np.int64)  # 🚀 NEW: 空きスロット探索のカーソル位置
+next_meat_slot = np.zeros(1, dtype=np.int64)  # 🚀 NEW: 肉スロット探索のカーソル位置
 
 # shape: (GRID_SIZE, GRID_SIZE, MAX_PLANT_SLOTS)
 plant_slot_types   = np.full((GRID_SIZE, GRID_SIZE, MAX_PLANT_SLOTS), -1, dtype=np.int32)
 plant_slot_amounts = np.zeros((GRID_SIZE, GRID_SIZE, MAX_PLANT_SLOTS), dtype=np.float32)
 
-def save_evolution_graph(taro_alive, t_fangs, t_intestine_lens, frame_count):
+# 🍽️ NEW: 食性の色分けを先天的な食性重み(t_diet_pref_*)ベースに統一するための共通ヘルパー。
+# 従来はt_fangs（何を消化できるか）だけで緑/黄/赤に色分けしていたが、これは「何を
+# 食べようとするか」を先天的に決めるt_diet_pref_grass/bug/meatの導入前の設計のまま
+# 取り残されていた（牙は鋭いが実際は草を好む個体、等のズレが可視化できなかった）。
+# R=meat_pref, G=grass_pref, B=bug_pref の直接マッピングで「実際に何を好むか」を表す。
+def diet_pref_colors(dpg, dpb, dpm, alpha=0.6):
+    n = len(dpg)
+    colors = np.zeros((n, 4))
+    colors[:, 0] = dpm  # R: 肉食傾向
+    colors[:, 1] = dpg  # G: 草食傾向
+    colors[:, 2] = dpb  # B: 虫食傾向
+    colors[:, 3] = alpha
+    return colors
+
+def save_evolution_graph(taro_alive, t_fangs, t_intestine_lens, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count):
     alive_idx = np.where(taro_alive)[0]
     if len(alive_idx) == 0: return
-    
+
+    colors = diet_pref_colors(t_diet_pref_grass[alive_idx], t_diet_pref_bug[alive_idx], t_diet_pref_meat[alive_idx], alpha=0.4)
     plt.figure(figsize=(8, 6))
-    plt.scatter(t_fangs[alive_idx], t_intestine_lens[alive_idx], alpha=0.3, c='blue', s=10)
+    plt.scatter(t_fangs[alive_idx], t_intestine_lens[alive_idx], c=colors, s=10)
     plt.title(f"Evolution: Fangs vs Intestine (Frame: {frame_count})")
     plt.xlabel("Fangs (0.0: Herbivore <---> 1.0: Carnivore)")
     plt.ylabel("Intestine Length")
@@ -112,17 +167,12 @@ def save_evolution_graph(taro_alive, t_fangs, t_intestine_lens, frame_count):
     plt.savefig("graphs/evolution_latest.png")
     plt.close()
 
-def save_stamina_graph(taro_alive, t_muscle_ratio, t_lung_capas, t_fangs, frame_count):
+def save_stamina_graph(taro_alive, t_muscle_ratio, t_lung_capas, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count):
     alive_idx = np.where(taro_alive)[0]
     if len(alive_idx) == 0: return
 
-    # 食性による色分けロジック
-    colors = np.zeros((len(alive_idx), 4))
-    fangs = t_fangs[alive_idx]
-    for i, f in enumerate(fangs):
-        if f <= 0.2: colors[i] = [0.2, 0.8, 0.2, 0.5] # 緑
-        elif f >= 0.8: colors[i] = [0.8, 0.2, 0.2, 0.5] # 赤
-        else: colors[i] = [0.8, 0.8, 0.2, 0.5] # 黄
+    # 🍽️ 食性による色分け（先天的な食性重みベース、diet_pref_colors参照）
+    colors = diet_pref_colors(t_diet_pref_grass[alive_idx], t_diet_pref_bug[alive_idx], t_diet_pref_meat[alive_idx])
 
     plt.figure(figsize=(8, 6))
     plt.scatter(t_muscle_ratio[alive_idx], t_lung_capas[alive_idx], c=colors, s=15)
@@ -138,17 +188,12 @@ def save_stamina_graph(taro_alive, t_muscle_ratio, t_lung_capas, t_fangs, frame_
     plt.savefig("graphs/stamina_latest.png")
     plt.close()
 
-def save_digestion_graph(taro_alive, t_forestomach_capas, t_cecum_sizes, t_fangs, frame_count):
+def save_digestion_graph(taro_alive, t_forestomach_capas, t_cecum_sizes, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count):
     alive_idx = np.where(taro_alive)[0]
     if len(alive_idx) == 0: return
 
-    # 食性による色分けロジック（緑:草食, 赤:肉食, 黄:雑食）
-    colors = np.zeros((len(alive_idx), 4))
-    fangs = t_fangs[alive_idx]
-    for i, f in enumerate(fangs):
-        if f <= 0.2: colors[i] = [0.2, 0.8, 0.2, 0.5] 
-        elif f >= 0.8: colors[i] = [0.8, 0.2, 0.2, 0.5] 
-        else: colors[i] = [0.8, 0.8, 0.2, 0.5] 
+    # 🍽️ 食性による色分け（先天的な食性重みベース、diet_pref_colors参照）
+    colors = diet_pref_colors(t_diet_pref_grass[alive_idx], t_diet_pref_bug[alive_idx], t_diet_pref_meat[alive_idx])
 
     plt.figure(figsize=(8, 6))
     plt.scatter(t_forestomach_capas[alive_idx], t_cecum_sizes[alive_idx], c=colors, s=15)
@@ -163,17 +208,12 @@ def save_digestion_graph(taro_alive, t_forestomach_capas, t_cecum_sizes, t_fangs
     plt.savefig("graphs/digestion_latest.png")
     plt.close()
 
-def save_size_graph(taro_alive, t_sizes, t_speeds, t_fangs, frame_count):
+def save_size_graph(taro_alive, t_sizes, t_speeds, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count):
     alive_idx = np.where(taro_alive)[0]
     if len(alive_idx) == 0: return
 
-    # 食性による色分けロジック（緑:草食, 赤:肉食, 黄:雑食）
-    colors = np.zeros((len(alive_idx), 4))
-    fangs = t_fangs[alive_idx]
-    for i, f in enumerate(fangs):
-        if f <= 0.2: colors[i] = [0.2, 0.8, 0.2, 0.5] 
-        elif f >= 0.8: colors[i] = [0.8, 0.2, 0.2, 0.5] 
-        else: colors[i] = [0.8, 0.8, 0.2, 0.5] 
+    # 🍽️ 食性による色分け（先天的な食性重みベース、diet_pref_colors参照）
+    colors = diet_pref_colors(t_diet_pref_grass[alive_idx], t_diet_pref_bug[alive_idx], t_diet_pref_meat[alive_idx])
 
     plt.figure(figsize=(8, 6))
     plt.scatter(t_sizes[alive_idx], t_speeds[alive_idx], c=colors, s=15)
@@ -242,11 +282,43 @@ def run_simulation():
     print(f"🌿 初期草密度: min={grass_grids.min():.1f}, max={grass_grids.max():.1f}, mean={grass_grids.mean():.1f}")
     print(f"🦗 初期虫密度: min={bug_grids.min():.1f}, max={bug_grids.max():.1f}, mean={bug_grids.mean():.1f}")
     
-    for i in range(1000):
-        # 🌊 川の上に生まれないようにする（陸地を探す）
+    # 🐣 NEW: 初期スポーンをマップ全体のランダム散布から「湿地帯クレイドル」への
+    # 集中スポーンに変更（2026-07-30）。
+    #
+    # 生物学的動機: このシムの出発点である太郎はイクチオステガ仕様（無羊膜類・皮膚呼吸
+    # 依存で乾燥に弱い）であり、デボン紀の四肢動物が水辺で進化してから乾燥地・森林などへ
+    # 進出していったのと同じ経緯を辿らせる方が自然。生息地選好（calc_habitat_discomfort、
+    # 試行#001/#016）は既に実装済みなので、水辺の一角から始めて他の環境へ分散していく
+    # 過程をそのまま観察できる。
+    #
+    # 構造的な動機（本命）: マップ全体にランダム散布すると、個体数が下がったときに
+    # 「アリー効果」で詰む。2D一様分布での平均最近傍距離は約0.5/sqrt(N/面積)で、
+    # N=150（このシムでこれまで「安定点」とされてきた値）でも理論値は約4.08と、
+    # 交配探索半径3.0を既に上回る。実際run4のログでも、pop~90台では出生率2〜6%/60F
+    # だったのが、pop<40で出生率がほぼゼロに崩壊し、pop<20で完全停止していた
+    # （docs/issues.md参照）。水辺の一角に集中スポーンして初期密度を上げることで、
+    # この構造的な出会えなさを解消する。
+    CRADLE_MOISTURE_THRESHOLD = 0.5  # DESICCATION_MOISTURE_THRESHOLDと同じ基準（湿潤とみなす水分量）
+    cradle_candidates = np.argwhere((moisture_grids > CRADLE_MOISTURE_THRESHOLD) & (river_grids < 0.5))
+    if len(cradle_candidates) > 0:
+        cradle_row, cradle_col = cradle_candidates[np.random.randint(len(cradle_candidates))]
+        cradle_x = cradle_col * GRID_SCALE + GRID_SCALE / 2.0
+        cradle_y = cradle_row * GRID_SCALE + GRID_SCALE / 2.0
+        print(f"🐣 生命の揺りかご（湿地帯）: グリッド({cradle_row},{cradle_col}) ワールド座標({cradle_x:.1f}, {cradle_y:.1f})")
+    else:
+        # 候補が見つからない極端な地形（乾燥しすぎ等）へのフォールバック
+        cradle_x, cradle_y = WORLD_SIZE / 2.0, WORLD_SIZE / 2.0
+        print("⚠️ 湿地帯クレイドル候補が見つからず、マップ中央にフォールバック")
+
+    # クレイドル中心からの散らばり幅（正規分布の標準偏差）。N=75個体でこの範囲に
+    # 収まれば平均最近傍距離が探索半径3.0に対して十分小さくなる
+    CRADLE_SPREAD = 8.0
+
+    for i in range(75):
+        # 🌊 川の上に生まれないようにする（クレイドル周辺で陸地を探す）
         for _attempt in range(100):
-            x = np.random.uniform(0, WORLD_SIZE)
-            y = np.random.uniform(0, WORLD_SIZE)
+            x = max(0.0, min(np.random.normal(cradle_x, CRADLE_SPREAD), WORLD_SIZE - 0.001))
+            y = max(0.0, min(np.random.normal(cradle_y, CRADLE_SPREAD), WORLD_SIZE - 0.001))
             gx = max(0, min(int(x / GRID_SCALE), GRID_SIZE - 1))
             gy = max(0, min(int(y / GRID_SCALE), GRID_SIZE - 1))
             if river_grids[gy, gx] < 0.5:  # 川でない場所にスポーン
@@ -288,6 +360,35 @@ def run_simulation():
         t_keratin_types[i] = np.random.choice([0.0, 1.0])       # αかβのどちらかに極端に振る（系統の決定）
         t_keratin_complexities[i] = np.random.uniform(0.0, 0.2) # 最初は単純な構造
         t_nerve_densities[i] = np.random.uniform(0.0, 0.3)
+
+        # 🐣 NEW(デモ): 繁殖期センシティビティ。0〜1で完全ランダム初期化し、
+        # 「季節を厳密に見る個体」から「日和見的に無関係な個体」まで最初から分散させる
+        t_photo_sensitivity[i] = np.random.uniform(0.0, 1.0)
+        t_temp_sensitivity[i] = np.random.uniform(0.0, 1.0)
+        t_condition_sensitivity[i] = np.random.uniform(0.0, 1.0)
+
+        # 🕰️ NEW(デモ): 繁殖位相。0〜1で完全ランダム初期化し、最初から全季節に
+        # 好みが分散した状態からスタートする（特定の位相を初期集団に埋め込まない）
+        t_breeding_phase[i] = np.random.uniform(0.0, 1.0)
+
+        # 🦚 NEW(デモ): 性選択の好み。0〜1で完全ランダム初期化
+        t_mate_preference[i] = np.random.uniform(0.0, 1.0)
+
+        # 🦚 NEW(デモ): 性選択の相場観。まだ誰とも出会っていない初期集団なので0〜1で完全ランダム初期化
+        t_mate_expectation[i] = np.random.uniform(0.0, 1.0)
+
+        # ♀♂ NEW(デモ): 性別。1/2でランダム抽選（親の性別と無関係）
+        t_sex[i] = 0.0 if np.random.random() < 0.5 else 1.0
+
+        # 🍽️ NEW(デモ): 先天的な食性の重み（草・虫・肉）。3つの一様乱数を合計1に
+        # 正規化することでシンプレックス上に一様分布させる（Dirichlet(1,1,1)相当）
+        _dpg = np.random.uniform(0.0, 1.0)
+        _dpb = np.random.uniform(0.0, 1.0)
+        _dpm = np.random.uniform(0.0, 1.0)
+        _dp_sum = _dpg + _dpb + _dpm
+        t_diet_pref_grass[i] = _dpg / _dp_sum
+        t_diet_pref_bug[i]   = _dpb / _dp_sum
+        t_diet_pref_meat[i]  = _dpm / _dp_sum
 
         # 初期エネルギー（虫を主食にして生き延びる）
         # 🌟 NEW: 初期エネルギーを動的に計算
@@ -338,32 +439,32 @@ def run_simulation():
         # 🌟 NEW: 植物の成長処理（気温と日照に依存）
         engine.update_temperature_grids(temperature_grids, altitude_grids, sun_angle)
 
-        engine.process_plants(plant_slot_types, plant_slot_amounts, tree_grids, grass_grids, moisture_grids, temperature_grids, global_sunlight)
+        engine.process_plants(plant_slot_types, plant_slot_amounts, tree_grids, grass_grids, moisture_grids, temperature_grids, global_sunlight, rotten_wood_grids)
 
         engine.build_grids(meat_x, meat_y, meat_active, taro_x, taro_y, taro_alive, m_counts, m_idx, t_counts, t_idx)
-        
-        # 各関数に必要なグリッドデータを渡す
-        engine.update_ai_integrated(taro_x, taro_y, taro_alive, t_energies, t_visions, t_fangs, t_sizes, t_aggros, t_intels, t_fears, t_angles, meat_x, meat_y, meat_active, m_counts, m_idx, t_counts, t_idx, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_microbiome, grass_grids, t_speeds, t_current_speeds, river_grids, t_keratins, t_nerve_densities)
-        
-        engine.update_movement_and_stamina(taro_x, taro_y, taro_alive, t_angles, t_speeds, t_current_speeds, t_sizes, t_staminas, t_max_staminas, t_lung_capas, t_muscle_ratio, t_energies, river_grids, t_fat_ratios, t_keratins, t_keratin_types, t_keratin_complexities, temperature_grids,t_intestine_lens)
-        
-        engine.process_interactions(taro_x, taro_y, taro_alive, t_energies, t_fangs, t_sizes, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_cecum_sizes, t_speeds, t_visions, t_aggros, t_intels, t_fears, meat_x, meat_y, meat_amount, meat_active, m_counts, m_idx, t_counts, t_idx, t_ages, t_microbiome, grass_grids, death_stats, t_max_staminas, t_lung_capas, t_muscle_ratio, t_staminas, meat_age, t_cooldowns, t_metabolisms, t_fat_ratios, t_keratins, t_keratin_types, t_keratin_complexities, t_nerve_densities)
 
-        engine.process_life_cycle(taro_x, taro_y, taro_alive, t_energies, t_speeds, t_visions, t_fangs, t_sizes, t_aggros, t_intels, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_cecum_sizes, meat_x, meat_y, meat_amount, meat_active, t_ages, death_stats, meat_age, t_cooldowns, t_metabolisms, t_keratins, t_nerve_densities)        
+        # 各関数に必要なグリッドデータを渡す
+        engine.update_ai_integrated(taro_x, taro_y, taro_alive, t_energies, t_visions, t_fangs, t_sizes, t_aggros, t_intels, t_fears, t_angles, meat_x, meat_y, meat_active, m_counts, m_idx, t_counts, t_idx, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_microbiome, grass_grids, t_speeds, t_current_speeds, river_grids, t_keratins, t_nerve_densities, t_staminas, t_max_staminas, tree_grids, moisture_grids)
+
+        engine.update_movement_and_stamina(taro_x, taro_y, taro_alive, t_angles, t_speeds, t_current_speeds, t_sizes, t_staminas, t_max_staminas, t_lung_capas, t_muscle_ratio, t_energies, river_grids, t_fat_ratios, t_keratins, t_keratin_types, t_keratin_complexities, temperature_grids,t_intestine_lens, moisture_grids)
+
+        engine.process_interactions(taro_x, taro_y, taro_alive, t_energies, t_fangs, t_sizes, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_cecum_sizes, t_speeds, t_visions, t_aggros, t_intels, t_fears, meat_x, meat_y, meat_amount, meat_active, m_counts, m_idx, t_counts, t_idx, t_ages, t_microbiome, grass_grids, death_stats, t_max_staminas, t_lung_capas, t_muscle_ratio, t_staminas, meat_age, t_cooldowns, t_metabolisms, t_fat_ratios, t_fat_reserves, t_keratins, t_keratin_types, t_keratin_complexities, t_nerve_densities, next_taro_slot, global_sunlight, climate_phase, temperature_grids, t_photo_sensitivity, t_temp_sensitivity, t_condition_sensitivity, t_breeding_phase, t_mate_preference, t_mate_expectation, t_sex, next_meat_slot, tree_grids, plant_slot_types, plant_slot_amounts, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, death_stats_by_diet, rotten_wood_grids)
+
+        engine.process_life_cycle(taro_x, taro_y, taro_alive, t_energies, t_speeds, t_visions, t_fangs, t_sizes, t_aggros, t_intels, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_cecum_sizes, meat_x, meat_y, meat_amount, meat_active, t_ages, death_stats, meat_age, t_cooldowns, t_metabolisms, t_keratins, t_nerve_densities, t_fat_ratios, t_fat_reserves, next_meat_slot, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, death_stats_by_diet)
 
         engine.process_meat_decay(meat_amount, meat_active, meat_age)
-        
+
         engine.update_microbiome_survival(taro_alive, t_microbiome, t_sizes, t_true_stomach_acidities, t_forestomach_capas, t_cecum_sizes)
-        
-        engine.process_bugs(taro_x, taro_y, taro_alive, t_energies, t_true_stomach_acidities, t_microbiome, bug_grids, tree_grids, grass_grids, t_fangs)
-        
+
+        engine.process_bugs(taro_x, taro_y, taro_alive, t_energies, t_true_stomach_acidities, t_microbiome, bug_grids, tree_grids, grass_grids, t_fangs, moisture_grids, plant_slot_types, plant_slot_amounts, t_diet_pref_bug)
+
         engine.debug_energy_trace(taro_alive, t_energies, t_sizes, t_speeds, t_ages, frame_count, interval=100)
 
         # ====================================================
         # 荷造りと送信
         # ====================================================
-        t_len = engine.extract_taro_render_data(taro_x, taro_y, taro_alive, t_speeds, t_visions, t_fangs, t_sizes, t_true_stomach_acidities, t_intestine_lens, buffer_taro)
-        p_len = engine.extract_plant_render_data(tree_grids, grass_grids, buffer_plants) # 🌟 NEW: 面のデータを抽出！
+        t_len = engine.extract_taro_render_data(taro_x, taro_y, taro_alive, t_speeds, t_visions, t_fangs, t_sizes, t_true_stomach_acidities, t_intestine_lens, buffer_taro, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat)
+        p_len = engine.extract_plant_render_data(tree_grids, grass_grids, rotten_wood_grids, buffer_plants) # 🌟 NEW: 面のデータを抽出！
         m_len = engine.extract_active_coords(meat_x, meat_y, meat_active, buffer_meat)
         
         socketio.emit('taro_data', buffer_taro[:t_len].tobytes())
@@ -378,12 +479,25 @@ def run_simulation():
             total_taro = len(alive_idx)
             
             if total_taro > 0:
-                alive_fangs = t_fangs[alive_idx]
-                herb = np.sum(alive_fangs <= 0.2)
-                omni = np.sum((alive_fangs > 0.2) & (alive_fangs < 0.8))
-                carni = np.sum(alive_fangs >= 0.8)
-                print(f"⏱️ FPS:{fps:.0f} | 太郎:{total_taro}匹 (🌿草:{herb} 🥩雑:{omni} 🍖肉:{carni}) | 肉:{np.sum(meat_active)}")
-                
+                # 🍽️ NEW: 分類基準をt_fangs(何を消化できるか)からdiet_pref(何を食べようと
+                # するか)に変更。3軸のうちどれかが0.5以上なら「その食性が優勢」、
+                # どれも0.5未満なら「雑食」（僅差でどれも突出していない個体）とする
+                alive_dpg = t_diet_pref_grass[alive_idx]
+                alive_dpb = t_diet_pref_bug[alive_idx]
+                alive_dpm = t_diet_pref_meat[alive_idx]
+                herb = np.sum(alive_dpg >= 0.5)
+                bug_dom = np.sum(alive_dpb >= 0.5)
+                carni = np.sum(alive_dpm >= 0.5)
+                omni = total_taro - herb - bug_dom - carni
+                print(f"⏱️ FPS:{fps:.0f} | 太郎:{total_taro}匹 (🌿草:{herb} 🦗虫:{bug_dom} 🍖肉:{carni} 🥩雑:{omni}) | 肉:{np.sum(meat_active)}")
+
+                # 🔬 TEMP DIAGNOSTIC(草の収容力調整用・後で削除): 草の総量と分散圧(密度項)の推移を並べて見る
+                total_grass = np.sum(grass_grids)
+                density_ratio = np.clip(t_counts.astype(np.float64) / 50.0, 0.0, 1.0)
+                mean_density_term = np.mean(density_ratio)
+                busy_cell_frac = np.mean(density_ratio > 0.3)
+                print(f"   🔬 草総量:{total_grass:.0f} | 密度項平均:{mean_density_term:.3f} | 密度項>0.3のセル比率:{busy_cell_frac:.3f}")
+
                 # 🌟 NEW: 死因レポートの出力
                 d_age = death_stats[0]
                 d_starve = death_stats[1]
@@ -393,18 +507,30 @@ def run_simulation():
                 
                 
                 print(f"   💀 死因レポート [直近60F] | 寿命:{d_age} 餓死:{d_starve} 被食:{d_eaten} | 死亡時平均年齢:{avg_lifespan}F")
-                
+
+                # 🔬 TEMP(調査用・後で削除): 食性カテゴリ別の死因内訳（草食ニッチ消滅の原因調査、docs/issues.md参照）
+                diet_labels = ["草食", "虫食", "肉食", "雑食"]
+                diet_death_parts = []
+                for dc in range(4):
+                    dd_age, dd_starve, dd_eaten = death_stats_by_diet[dc]
+                    if dd_age + dd_starve + dd_eaten > 0:
+                        diet_death_parts.append(f"{diet_labels[dc]}(寿命{dd_age}/餓死{dd_starve}/被食{dd_eaten})")
+                if diet_death_parts:
+                    print(f"   🔬 食性別死因: " + " ".join(diet_death_parts))
+                death_stats_by_diet[:] = 0
+
                 # 次の60フレームのためにリセット
                 death_stats[:] = 0
             else:
                 print(f"⏱️ FPS:{fps:.0f} | 太郎: 絶滅... | 肉:{np.sum(meat_active)}")
         if frame_count % 100 == 0:
-            save_evolution_graph(taro_alive, t_fangs, t_intestine_lens, frame_count)
-            save_stamina_graph(taro_alive, t_muscle_ratio, t_lung_capas, t_fangs, frame_count)
-            save_digestion_graph(taro_alive, t_forestomach_capas, t_cecum_sizes, t_fangs, frame_count)
+            save_evolution_graph(taro_alive, t_fangs, t_intestine_lens, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)
+            save_stamina_graph(taro_alive, t_muscle_ratio, t_lung_capas, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)
+            save_digestion_graph(taro_alive, t_forestomach_capas, t_cecum_sizes, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)
             save_microbiome_graph(taro_alive, t_microbiome, t_fangs, t_intestine_lens, frame_count)  # 🦠 NEW
-            save_size_graph(taro_alive, t_sizes, t_speeds, t_fangs, frame_count)  # 🌟 NEW: サイズグラフ
-            save_diet_histogram(taro_alive, t_fangs, t_intestine_lens, t_microbiome, frame_count)    # 📊 NEW
+            save_size_graph(taro_alive, t_sizes, t_speeds, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)  # 🌟 NEW: サイズグラフ
+            save_diet_histogram(taro_alive, t_fangs, t_intestine_lens, t_microbiome, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)    # 📊 NEW
+            save_diet_pref_graph(taro_alive, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, t_fangs, frame_count)  # 🍽️ NEW
         socketio.sleep(max(0, 0.016 - calc_time))
 
 # 🦠 NEW: 腸内細菌 vs 牙（食性との相関グラフ）
@@ -435,11 +561,11 @@ def save_microbiome_graph(taro_alive, t_microbiome, t_fangs, t_intestine_lens, f
     plt.close()
 
 # 📊 NEW: 食性分布ヒストグラム（雑食が多いのか閾値の問題かを判断）
-def save_diet_histogram(taro_alive, t_fangs, t_intestine_lens, t_microbiome, frame_count):
+def save_diet_histogram(taro_alive, t_fangs, t_intestine_lens, t_microbiome, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count):
     alive_idx = np.where(taro_alive)[0]
     if len(alive_idx) == 0: return
 
-    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+    fig, axes = plt.subplots(1, 4, figsize=(19, 5))
     fig.suptitle(f"Diet Distribution (Frame: {frame_count} / Pop: {len(alive_idx)})", fontsize=12)
 
     # 左: 牙の分布ヒストグラム
@@ -466,9 +592,61 @@ def save_diet_histogram(taro_alive, t_fangs, t_intestine_lens, t_microbiome, fra
     axes[2].set_ylabel("Number of individuals")
     axes[2].grid(True, alpha=0.4)
 
+    # 🍽️ NEW: 先天的な食性重み（何を食べようとするか）の分布。左のfangs(何を消化できるか)と
+    # 対になる後天/先天ペアで、消化能力と行動意欲がどれだけ一致/乖離しているかを俯瞰できる
+    axes[3].hist(t_diet_pref_grass[alive_idx], bins=20, range=(0, 1), color='green', edgecolor='black', alpha=0.5, label='Grass')
+    axes[3].hist(t_diet_pref_bug[alive_idx],   bins=20, range=(0, 1), color='blue',  edgecolor='black', alpha=0.5, label='Bug')
+    axes[3].hist(t_diet_pref_meat[alive_idx],  bins=20, range=(0, 1), color='red',   edgecolor='black', alpha=0.5, label='Meat')
+    axes[3].set_title("先天的な食性重みの分布")
+    axes[3].set_xlabel("Preference weight (3軸合計=1)")
+    axes[3].set_ylabel("Number of individuals")
+    axes[3].legend(fontsize=8)
+    axes[3].grid(True, alpha=0.4)
+
     plt.tight_layout()
     os.makedirs("graphs", exist_ok=True)
     plt.savefig("graphs/diet_histogram_latest.png")
+    plt.close()
+
+# 🍽️ NEW: 先天的な食性重み（草・虫・肉の3軸スペクトラム）の三角図（ternary plot）
+# 3軸の合計は常に1なので、正三角形の重心座標系にプロットすると分布がそのまま見える
+def save_diet_pref_graph(taro_alive, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, t_fangs, frame_count):
+    alive_idx = np.where(taro_alive)[0]
+    if len(alive_idx) == 0: return
+
+    grass = t_diet_pref_grass[alive_idx]
+    bug   = t_diet_pref_bug[alive_idx]
+    meat  = t_diet_pref_meat[alive_idx]
+
+    # 頂点配置: 草=(0,0)、虫=(1,0)、肉=(0.5, sqrt(3)/2)
+    sqrt3_2 = np.sqrt(3) / 2
+    x = bug * 1.0 + meat * 0.5
+    y = meat * sqrt3_2
+
+    # 既存グラフ共通の食性配色（緑:草食, 赤:肉食, 黄:雑食）をfangsで判定
+    fangs = t_fangs[alive_idx]
+    colors = np.zeros((len(alive_idx), 4))
+    for i, f in enumerate(fangs):
+        if f <= 0.2: colors[i] = [0.2, 0.8, 0.2, 0.6]
+        elif f >= 0.8: colors[i] = [0.8, 0.2, 0.2, 0.6]
+        else: colors[i] = [0.8, 0.8, 0.2, 0.6]
+
+    plt.figure(figsize=(7, 6.5))
+    # 三角形の外枠
+    triangle_x = [0, 1, 0.5, 0]
+    triangle_y = [0, 0, sqrt3_2, 0]
+    plt.plot(triangle_x, triangle_y, color='black', linewidth=1)
+    plt.scatter(x, y, c=colors, s=15)
+    plt.text(-0.05, -0.05, "Grass", fontsize=11, ha='center')
+    plt.text(1.05, -0.05, "Bug", fontsize=11, ha='center')
+    plt.text(0.5, sqrt3_2 + 0.04, "Meat", fontsize=11, ha='center')
+    plt.title(f"Innate Diet Preference (Frame: {frame_count} / Pop: {len(alive_idx)})")
+    plt.xlim(-0.15, 1.15)
+    plt.ylim(-0.15, sqrt3_2 + 0.15)
+    plt.axis('off')
+    plt.gca().set_aspect('equal')
+    os.makedirs("graphs", exist_ok=True)
+    plt.savefig("graphs/diet_pref_latest.png")
     plt.close()
 
 if __name__ == '__main__':
