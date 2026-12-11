@@ -22,6 +22,39 @@ except ModuleNotFoundError:
 
 
 # ------------------------------------------
+# 🍽️ 摂食判定系
+# ------------------------------------------
+
+@njit
+def calc_eat_bias(diet_pref, nurture):
+    """先天的な食性重み(diet_pref、3軸シンプレックスなので平均1/3)を3倍・上限1.0で
+    キャップし、後天的な適応(nurture、例: 腸内細菌構成)と0.5:0.5でブレンドして
+    摂食バイアスを算出する。process_interactions内のherb_bias/meat_biasの重複を統一。
+    乱数は一切使わない純粋な計算式のみを切り出しており（判定用のnp.random.random()
+    自体は呼び出し側に残す）、inherit_trait（乱数を含むためNumbaのJITコンパイル
+    構造によって数値が変わりうると判明、2026-08-24）とは異なりこの切り出しに
+    数値的なリスクはない"""
+    return 0.5 * min(1.0, diet_pref * 3.0) + 0.5 * nurture
+
+
+# ------------------------------------------
+# 🐣 成長系
+# ------------------------------------------
+
+@njit
+def calc_effective_size(size, age, juvenile_ratio, maturation_age):
+    """
+    年齢に応じた実効サイズ（戦闘の的選び・ダメージ計算専用）。
+    遺伝的なt_sizes（成体上限）に対し、出生時はjuvenile_ratio倍から始まり、
+    maturation_ageに達するまで線形に成体サイズへ近づく。t_sizes自体は変更しない
+    （質量・速度・スタミナ等の他の計算は引き続き成体サイズ基準のまま）。
+    """
+    growth = min(1.0, age / maturation_age)
+    scale = juvenile_ratio + (1.0 - juvenile_ratio) * growth
+    return size * scale
+
+
+# ------------------------------------------
 # ⚖️ 質量・体重系
 # ------------------------------------------
 

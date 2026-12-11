@@ -10,8 +10,10 @@ import engine
 import terrain  # 🌏 NEW: Perlin Noise地形生成
 import matplotlib.pyplot as plt
 import matplotlib
-matplotlib.use('Agg') 
+matplotlib.use('Agg')
 import os
+import threading
+import queue
 
 app = Flask(__name__)
 socketio = SocketIO(app, cors_allowed_origins="*")
@@ -79,6 +81,16 @@ t_mate_preference = np.zeros(MAX_TARO, dtype=np.float32)
 # 垂直伝播パターン）。calc_mate_acceptance_probability()でこの相場観との相対評価に使う。
 t_mate_expectation = np.zeros(MAX_TARO, dtype=np.float32)
 
+# 🧭 NEW(コンフォートゾーン、2026-08-01、試行#031): 【拠点と好奇心】拠点(t_home_x/t_home_y)は
+# 生まれた場所に固定され、以後一切更新しない（旧: 現在地を追いかけ続けるEMAだったが、
+# 追跡ループが軌道運動・固着を生んでいたため方針転換、docs/experiments.md #028〜#030参照）。
+# コンフォートゾーン(COMFORT_RADIUS)の外に出た時だけ、戻るかどうかを確率で判定する
+# （update_ai_integrated）。t_curiosityはその確率を左右する遺伝形質で、高いほど戻らず
+# 突き進みやすい＝新天地のパイオニアになりうる（docs/issues.md #006関連）
+t_home_x = np.zeros(MAX_TARO, dtype=np.float32)
+t_home_y = np.zeros(MAX_TARO, dtype=np.float32)
+t_curiosity = np.zeros(MAX_TARO, dtype=np.float32)
+
 # ♀♂ NEW(デモ): 【性別】生来固定（陸上生物は後天的に性転換しない前提）、出生時に0.5で独立抽選。
 # 親の性別からは継承しない（メンデル遺伝の性染色体分離と同じ扱い）。
 # 0.0=メス（探す側・妊娠コストを払う）、1.0=オス（探される側・複数のメスから選ばれうる）
@@ -107,7 +119,12 @@ tree_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)  # 🌟 NEW
 grass_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32) # 🌟 NEW
 rotten_wood_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)  # 🪵 NEW: 腐朽木ゾーン（倒木の蓄積量）
 bug_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)
+fish_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)  # 🐟 NEW: 水場の魚（river_gridsに紐づく資源、#006地理的隔離対策）
 temperature_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)
+# 🚀 #007対策: update_temperature_gridsが毎フレーム再計算していたセルごとの不変値
+# （緯度・高度に基づく基準気温オフセットと季節振幅）のキャッシュ。地形生成直後に1回だけ計算する
+temp_base_offset = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)
+temp_season_amp = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)
 
 # 🌏 【地形系データ】
 altitude_grids = np.zeros((GRID_SIZE, GRID_SIZE), dtype=np.float32)  # 🏔️ 高度
@@ -256,15 +273,24 @@ def run_simulation():
     altitude_grids[:] = terrain.generate_altitude((GRID_SIZE, GRID_SIZE))
     river_grids[:] = terrain.generate_river(altitude_grids)
     moisture_grids[:] = terrain.generate_moisture(altitude_grids, river_grids)
-    
+    # 🚀 #007対策: 緯度・高度による気温の不変部分を1回だけ計算してキャッシュ
+    engine.precompute_temperature_static(altitude_grids, temp_base_offset, temp_season_amp)
+
     # 🌿 NEW: 植物の初期化（虫が発生するために必須）
     # 木の初期分布：水分に比例＋ランダム
     tree_grids[:] = np.random.uniform(80.0, 300.0, (GRID_SIZE, GRID_SIZE)) * moisture_grids
     tree_grids[:] = np.maximum(0.0, np.minimum(tree_grids, 600.0))
     
     # 草の初期分布：水分に比例＋樹冠ペナルティを考慮
+    # 🐛 修正(2026-08-22): クレイドル集中スポーン(75体)の局所消費に初期量が全く
+    # 足りておらず、診断runでクレイドル中心核(半径5セル)のgrass合計がF20〜F40で
+    # 90%超減少、悪いseedでは文字通りゼロまで落ち切って1000F以上そのままという
+    # 現象を実測（docs/issues.md #006参照）。虫食い個体が足元の食料ほぼゼロの
+    # 状態で共食いに走る直接の引き金になっていたため、初期量を2倍に引き上げる。
+    # bug_gridsはgrass_gridsから導出されるため（下記）、この変更で自動的に
+    # 虫の初期量も底上げされる
     initial_shade = np.maximum(0.0, np.minimum(1.0, (tree_grids - 300.0) / 300.0))
-    grass_grids[:] = np.random.uniform(200.0, 500.0, (GRID_SIZE, GRID_SIZE)) * moisture_grids * (1.0 - initial_shade)
+    grass_grids[:] = np.random.uniform(400.0, 800.0, (GRID_SIZE, GRID_SIZE)) * moisture_grids * (1.0 - initial_shade)
     grass_grids[:] = np.maximum(0.0, grass_grids)
     for r in range(GRID_SIZE):
         for c in range(GRID_SIZE):
@@ -324,6 +350,8 @@ def run_simulation():
             if river_grids[gy, gx] < 0.5:  # 川でない場所にスポーン
                 break
         taro_x[i], taro_y[i] = x, y
+        t_home_x[i], t_home_y[i] = x, y
+        t_curiosity[i] = np.random.uniform(0.0, 1.0)
         t_speeds[i] = np.random.uniform(1.0, 3.0)
         t_visions[i] = 10.0
         
@@ -382,8 +410,15 @@ def run_simulation():
 
         # 🍽️ NEW(デモ): 先天的な食性の重み（草・虫・肉）。3つの一様乱数を合計1に
         # 正規化することでシンプレックス上に一様分布させる（Dirichlet(1,1,1)相当）
+        # 🐛 修正(2026-08-01): 上記は消化能力（t_fangs≈0.5=虫食い最適、前胃/盲腸=0で草は
+        # ほぼ消化不能、真の胃酸/短腸は虫・肉向き）と無関係に完全ランダムだったため、
+        # 理論上は創始個体の約2/3が体の作りと合わない食性（草・肉優先）を持って生まれ、
+        # 実際にはほぼ消化できない食料を漁って飢えるという構造的な矛盾があった
+        # （docs/issues.md #006関連の議論を参照）。虫の範囲だけ広げてグラス/肉より
+        # 優先されやすくすることで体の作りと選好を合わせつつ、多様性（将来の食性分化の種）
+        # は完全には潰さない範囲で残す
         _dpg = np.random.uniform(0.0, 1.0)
-        _dpb = np.random.uniform(0.0, 1.0)
+        _dpb = np.random.uniform(0.0, 3.0)
         _dpm = np.random.uniform(0.0, 1.0)
         _dp_sum = _dpg + _dpb + _dpm
         t_diet_pref_grass[i] = _dpg / _dp_sum
@@ -437,18 +472,18 @@ def run_simulation():
         # エンジン処理
         # ====================================================
         # 🌟 NEW: 植物の成長処理（気温と日照に依存）
-        engine.update_temperature_grids(temperature_grids, altitude_grids, sun_angle)
+        engine.update_temperature_grids(temperature_grids, temp_base_offset, temp_season_amp, sun_angle)
 
         engine.process_plants(plant_slot_types, plant_slot_amounts, tree_grids, grass_grids, moisture_grids, temperature_grids, global_sunlight, rotten_wood_grids)
 
         engine.build_grids(meat_x, meat_y, meat_active, taro_x, taro_y, taro_alive, m_counts, m_idx, t_counts, t_idx)
 
         # 各関数に必要なグリッドデータを渡す
-        engine.update_ai_integrated(taro_x, taro_y, taro_alive, t_energies, t_visions, t_fangs, t_sizes, t_aggros, t_intels, t_fears, t_angles, meat_x, meat_y, meat_active, m_counts, m_idx, t_counts, t_idx, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_microbiome, grass_grids, t_speeds, t_current_speeds, river_grids, t_keratins, t_nerve_densities, t_staminas, t_max_staminas, tree_grids, moisture_grids)
+        engine.update_ai_integrated(taro_x, taro_y, taro_alive, t_energies, t_visions, t_fangs, t_sizes, t_aggros, t_intels, t_fears, t_angles, meat_x, meat_y, meat_active, m_counts, m_idx, t_counts, t_idx, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_microbiome, grass_grids, t_speeds, t_current_speeds, river_grids, t_keratins, t_nerve_densities, t_staminas, t_max_staminas, tree_grids, moisture_grids, fish_grids, t_home_x, t_home_y, t_curiosity, t_ages)
 
         engine.update_movement_and_stamina(taro_x, taro_y, taro_alive, t_angles, t_speeds, t_current_speeds, t_sizes, t_staminas, t_max_staminas, t_lung_capas, t_muscle_ratio, t_energies, river_grids, t_fat_ratios, t_keratins, t_keratin_types, t_keratin_complexities, temperature_grids,t_intestine_lens, moisture_grids)
 
-        engine.process_interactions(taro_x, taro_y, taro_alive, t_energies, t_fangs, t_sizes, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_cecum_sizes, t_speeds, t_visions, t_aggros, t_intels, t_fears, meat_x, meat_y, meat_amount, meat_active, m_counts, m_idx, t_counts, t_idx, t_ages, t_microbiome, grass_grids, death_stats, t_max_staminas, t_lung_capas, t_muscle_ratio, t_staminas, meat_age, t_cooldowns, t_metabolisms, t_fat_ratios, t_fat_reserves, t_keratins, t_keratin_types, t_keratin_complexities, t_nerve_densities, next_taro_slot, global_sunlight, climate_phase, temperature_grids, t_photo_sensitivity, t_temp_sensitivity, t_condition_sensitivity, t_breeding_phase, t_mate_preference, t_mate_expectation, t_sex, next_meat_slot, tree_grids, plant_slot_types, plant_slot_amounts, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, death_stats_by_diet, rotten_wood_grids)
+        engine.process_interactions(taro_x, taro_y, taro_alive, t_energies, t_fangs, t_sizes, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_cecum_sizes, t_speeds, t_visions, t_aggros, t_intels, t_fears, meat_x, meat_y, meat_amount, meat_active, m_counts, m_idx, t_counts, t_idx, t_ages, t_microbiome, grass_grids, death_stats, t_max_staminas, t_lung_capas, t_muscle_ratio, t_staminas, meat_age, t_cooldowns, t_metabolisms, t_fat_ratios, t_fat_reserves, t_keratins, t_keratin_types, t_keratin_complexities, t_nerve_densities, next_taro_slot, global_sunlight, climate_phase, temperature_grids, t_photo_sensitivity, t_temp_sensitivity, t_condition_sensitivity, t_breeding_phase, t_mate_preference, t_mate_expectation, t_sex, next_meat_slot, tree_grids, plant_slot_types, plant_slot_amounts, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, death_stats_by_diet, rotten_wood_grids, fish_grids, t_home_x, t_home_y, t_curiosity)
 
         engine.process_life_cycle(taro_x, taro_y, taro_alive, t_energies, t_speeds, t_visions, t_fangs, t_sizes, t_aggros, t_intels, t_true_stomach_acidities, t_forestomach_capas, t_intestine_lens, t_cecum_sizes, meat_x, meat_y, meat_amount, meat_active, t_ages, death_stats, meat_age, t_cooldowns, t_metabolisms, t_keratins, t_nerve_densities, t_fat_ratios, t_fat_reserves, next_meat_slot, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, death_stats_by_diet)
 
@@ -457,6 +492,8 @@ def run_simulation():
         engine.update_microbiome_survival(taro_alive, t_microbiome, t_sizes, t_true_stomach_acidities, t_forestomach_capas, t_cecum_sizes)
 
         engine.process_bugs(taro_x, taro_y, taro_alive, t_energies, t_true_stomach_acidities, t_microbiome, bug_grids, tree_grids, grass_grids, t_fangs, moisture_grids, plant_slot_types, plant_slot_amounts, t_diet_pref_bug)
+
+        engine.process_fish(fish_grids, river_grids)
 
         engine.debug_energy_trace(taro_alive, t_energies, t_sizes, t_speeds, t_ages, frame_count, interval=100)
 
@@ -524,13 +561,9 @@ def run_simulation():
             else:
                 print(f"⏱️ FPS:{fps:.0f} | 太郎: 絶滅... | 肉:{np.sum(meat_active)}")
         if frame_count % 100 == 0:
-            save_evolution_graph(taro_alive, t_fangs, t_intestine_lens, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)
-            save_stamina_graph(taro_alive, t_muscle_ratio, t_lung_capas, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)
-            save_digestion_graph(taro_alive, t_forestomach_capas, t_cecum_sizes, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)
-            save_microbiome_graph(taro_alive, t_microbiome, t_fangs, t_intestine_lens, frame_count)  # 🦠 NEW
-            save_size_graph(taro_alive, t_sizes, t_speeds, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)  # 🌟 NEW: サイズグラフ
-            save_diet_histogram(taro_alive, t_fangs, t_intestine_lens, t_microbiome, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, frame_count)    # 📊 NEW
-            save_diet_pref_graph(taro_alive, t_diet_pref_grass, t_diet_pref_bug, t_diet_pref_meat, t_fangs, frame_count)  # 🍽️ NEW
+            # 🚀 #007対策: 7枚のグラフ保存は同期実行だと約1.6秒/100フレームかかりメインループを
+            # 止めていた（合成データでの実測値）。配列コピーをキューに積むだけの非同期処理に変更
+            schedule_graph_save(frame_count)
         socketio.sleep(max(0, 0.016 - calc_time))
 
 # 🦠 NEW: 腸内細菌 vs 牙（食性との相関グラフ）
@@ -648,6 +681,183 @@ def save_diet_pref_graph(taro_alive, t_diet_pref_grass, t_diet_pref_bug, t_diet_
     os.makedirs("graphs", exist_ok=True)
     plt.savefig("graphs/diet_pref_latest.png")
     plt.close()
+
+# 🦚 NEW: 性選択（Step12）の可視化。engine.pyのspawn_child/attempt_matingで交叉・変異している
+# t_mate_preference/t_mate_expectation/t_sexが従来7枚のどのグラフにも登場していなかった。
+def save_mate_selection_graph(taro_alive, t_mate_preference, t_mate_expectation, t_sex, frame_count):
+    alive_idx = np.where(taro_alive)[0]
+    if len(alive_idx) == 0: return
+
+    sex = t_sex[alive_idx]
+    is_female = sex < 0.5
+    plt.figure(figsize=(8, 6))
+    plt.scatter(t_mate_preference[alive_idx][is_female], t_mate_expectation[alive_idx][is_female],
+                c='tab:blue', s=15, alpha=0.6, label='Female')
+    plt.scatter(t_mate_preference[alive_idx][~is_female], t_mate_expectation[alive_idx][~is_female],
+                c='tab:orange', s=15, alpha=0.6, label='Male')
+    plt.title(f"Mate Selection: Preference vs Expectation (Frame: {frame_count})")
+    plt.xlabel("Mate Preference (0.0: Body Size <---> 1.0: Ornament/Keratin)")
+    plt.ylabel("Mate Expectation (learned attractiveness baseline)")
+    plt.xlim(-0.1, 1.1)
+    plt.ylim(-0.1, 1.1)
+    plt.legend(fontsize=8)
+    plt.grid(True, linestyle='--', alpha=0.6)
+    os.makedirs("graphs", exist_ok=True)
+    plt.savefig("graphs/mate_selection_latest.png")
+    plt.close()
+
+# 🕰️ NEW: 繁殖位相（アロクロニック隔離、#006対策）の分布。位相は0〜1の円環なので、線形ヒスト
+# グラムだと0/1境界をまたぐクラスタが分断されて見える。極座標のバー（風配図と同じ手法）で
+# 表現することで、系統が分岐して複数の山ができているか（＝時間的隔離が発生しているか）を
+# そのまま視認できるようにする。
+def save_breeding_phase_graph(taro_alive, t_breeding_phase, frame_count):
+    alive_idx = np.where(taro_alive)[0]
+    if len(alive_idx) == 0: return
+
+    phases = t_breeding_phase[alive_idx]
+    n_bins = 24
+    counts, bin_edges = np.histogram(phases, bins=n_bins, range=(0.0, 1.0))
+    theta = (bin_edges[:-1] + bin_edges[1:]) / 2.0 * 2 * np.pi
+    width = (2 * np.pi) / n_bins
+
+    fig = plt.figure(figsize=(6, 6))
+    ax = fig.add_subplot(projection='polar')
+    ax.bar(theta, counts, width=width, color='mediumpurple', edgecolor='black', alpha=0.7)
+    ax.set_theta_zero_location('N')
+    ax.set_theta_direction(-1)
+    ax.set_title(f"Breeding Phase Distribution (Frame: {frame_count} / Pop: {len(alive_idx)})", pad=20)
+    os.makedirs("graphs", exist_ok=True)
+    plt.savefig("graphs/breeding_phase_latest.png")
+    plt.close()
+
+# 🧬 NEW: ケラチン系統（α哺乳類ルート／β爬虫鳥類ルート）の可視化。type/complexityの組み合わせ
+# から系統制約が自然発生する設計（CLAUDE.md参照）だが、これまで可視化するグラフがなかった。
+def save_keratin_graph(taro_alive, t_keratin_types, t_keratin_complexities, t_keratins, frame_count):
+    alive_idx = np.where(taro_alive)[0]
+    if len(alive_idx) == 0: return
+
+    plt.figure(figsize=(8, 6))
+    sc = plt.scatter(t_keratin_types[alive_idx], t_keratin_complexities[alive_idx],
+                      c=t_keratins[alive_idx], cmap='viridis', s=15, alpha=0.7)
+    plt.colorbar(sc, label="Keratin Thickness")
+    plt.title(f"Keratin Lineage: Type vs Complexity (Frame: {frame_count})")
+    plt.xlabel("Keratin Type (0.0: alpha/mammal-like <---> 1.0: beta/reptile-bird-like)")
+    plt.ylabel("Keratin Complexity (0.0: tube/plate <---> 1.0: branched)")
+    plt.xlim(-0.1, 1.1)
+    plt.ylim(-0.1, 1.1)
+    plt.grid(True, linestyle='--', alpha=0.6)
+    os.makedirs("graphs", exist_ok=True)
+    plt.savefig("graphs/keratin_latest.png")
+    plt.close()
+
+# 🧠 NEW: 性格系形質（攻撃性・知能・臆病さ）の分布。save_diet_histogramと同じ3パネル構成。
+def save_personality_histogram(taro_alive, t_aggros, t_intels, t_fears, frame_count):
+    alive_idx = np.where(taro_alive)[0]
+    if len(alive_idx) == 0: return
+
+    fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+    fig.suptitle(f"Personality Distribution (Frame: {frame_count} / Pop: {len(alive_idx)})", fontsize=12)
+
+    axes[0].hist(t_aggros[alive_idx], bins=20, range=(0, 1), color='indianred', edgecolor='black', alpha=0.7)
+    axes[0].set_title("Aggression")
+    axes[0].set_xlabel("Aggro")
+    axes[0].set_ylabel("Number of individuals")
+    axes[0].grid(True, alpha=0.4)
+
+    axes[1].hist(t_intels[alive_idx], bins=20, range=(0, 1), color='steelblue', edgecolor='black', alpha=0.7)
+    axes[1].set_title("Intelligence")
+    axes[1].set_xlabel("Intel")
+    axes[1].grid(True, alpha=0.4)
+
+    axes[2].hist(t_fears[alive_idx], bins=20, range=(0, 1), color='darkorange', edgecolor='black', alpha=0.7)
+    axes[2].set_title("Fear")
+    axes[2].set_xlabel("Fear")
+    axes[2].grid(True, alpha=0.4)
+
+    plt.tight_layout()
+    os.makedirs("graphs", exist_ok=True)
+    plt.savefig("graphs/personality_latest.png")
+    plt.close()
+
+# 🫀 NEW: digestion_latest.pngがforestomach/cecumのみだったため漏れていた消化器系形質
+# （真胃酸度・感覚毛の神経密集度）の分布。
+def save_organ_extra_graph(taro_alive, t_true_stomach_acidities, t_nerve_densities, frame_count):
+    alive_idx = np.where(taro_alive)[0]
+    if len(alive_idx) == 0: return
+
+    fig, axes = plt.subplots(1, 2, figsize=(11, 5))
+    fig.suptitle(f"Organ Traits (Frame: {frame_count} / Pop: {len(alive_idx)})", fontsize=12)
+
+    axes[0].hist(t_true_stomach_acidities[alive_idx], bins=20, range=(0, 1), color='goldenrod', edgecolor='black', alpha=0.7)
+    axes[0].set_title("True Stomach Acidity")
+    axes[0].set_xlabel("Acidity")
+    axes[0].set_ylabel("Number of individuals")
+    axes[0].grid(True, alpha=0.4)
+
+    axes[1].hist(t_nerve_densities[alive_idx], bins=20, range=(0, 1), color='teal', edgecolor='black', alpha=0.7)
+    axes[1].set_title("Nerve Density (Sensory Hair)")
+    axes[1].set_xlabel("Nerve Density")
+    axes[1].grid(True, alpha=0.4)
+
+    plt.tight_layout()
+    os.makedirs("graphs", exist_ok=True)
+    plt.savefig("graphs/organ_extra_latest.png")
+    plt.close()
+
+# ------------------------------------------
+# 🚀 #007対策: グラフ保存の非同期化
+# ------------------------------------------
+# 7枚のmatplotlib画像保存が同期的にメインループをブロックしていた問題（合成データでの実測で
+# 約1.6秒/100フレーム、高個体数時は100フレーム分のシム計算時間そのものより長かった）への対応。
+# 専用のバックグラウンドスレッドを1本だけ立て、そこで直列に（＝matplotlibのグローバル状態を
+# 複数スレッドから同時に触らない）保存処理を行う。メインループは配列のコピーをキューに積むだけ。
+# キューサイズ1固定＋put_nowaitで、前回の保存がまだ終わっていなければ今回分は静かに間引く
+# （監視用のスナップショットなので取りこぼしは許容する）。
+_graph_save_queue = queue.Queue(maxsize=1)
+
+def _graph_save_worker():
+    while True:
+        job = _graph_save_queue.get()
+        if job is None:
+            break
+        try:
+            (taro_alive_c, t_fangs_c, t_intestine_lens_c, t_diet_pref_grass_c, t_diet_pref_bug_c, t_diet_pref_meat_c,
+             t_muscle_ratio_c, t_lung_capas_c, t_forestomach_capas_c, t_cecum_sizes_c, t_microbiome_c,
+             t_sizes_c, t_speeds_c, t_mate_preference_c, t_mate_expectation_c, t_sex_c, t_breeding_phase_c,
+             t_keratin_types_c, t_keratin_complexities_c, t_keratins_c, t_aggros_c, t_intels_c, t_fears_c,
+             t_true_stomach_acidities_c, t_nerve_densities_c, frame_count_c) = job
+            save_evolution_graph(taro_alive_c, t_fangs_c, t_intestine_lens_c, t_diet_pref_grass_c, t_diet_pref_bug_c, t_diet_pref_meat_c, frame_count_c)
+            save_stamina_graph(taro_alive_c, t_muscle_ratio_c, t_lung_capas_c, t_diet_pref_grass_c, t_diet_pref_bug_c, t_diet_pref_meat_c, frame_count_c)
+            save_digestion_graph(taro_alive_c, t_forestomach_capas_c, t_cecum_sizes_c, t_diet_pref_grass_c, t_diet_pref_bug_c, t_diet_pref_meat_c, frame_count_c)
+            save_microbiome_graph(taro_alive_c, t_microbiome_c, t_fangs_c, t_intestine_lens_c, frame_count_c)
+            save_size_graph(taro_alive_c, t_sizes_c, t_speeds_c, t_diet_pref_grass_c, t_diet_pref_bug_c, t_diet_pref_meat_c, frame_count_c)
+            save_diet_histogram(taro_alive_c, t_fangs_c, t_intestine_lens_c, t_microbiome_c, t_diet_pref_grass_c, t_diet_pref_bug_c, t_diet_pref_meat_c, frame_count_c)
+            save_diet_pref_graph(taro_alive_c, t_diet_pref_grass_c, t_diet_pref_bug_c, t_diet_pref_meat_c, t_fangs_c, frame_count_c)
+            save_mate_selection_graph(taro_alive_c, t_mate_preference_c, t_mate_expectation_c, t_sex_c, frame_count_c)
+            save_breeding_phase_graph(taro_alive_c, t_breeding_phase_c, frame_count_c)
+            save_keratin_graph(taro_alive_c, t_keratin_types_c, t_keratin_complexities_c, t_keratins_c, frame_count_c)
+            save_personality_histogram(taro_alive_c, t_aggros_c, t_intels_c, t_fears_c, frame_count_c)
+            save_organ_extra_graph(taro_alive_c, t_true_stomach_acidities_c, t_nerve_densities_c, frame_count_c)
+        except Exception as e:
+            print(f"⚠️ グラフ保存中にエラー: {e}")
+        finally:
+            _graph_save_queue.task_done()
+
+_graph_save_thread = threading.Thread(target=_graph_save_worker, daemon=True)
+_graph_save_thread.start()
+
+def schedule_graph_save(frame_count):
+    """メインループから呼ぶ。配列はコピーしてキューに積むだけで即座に戻る（保存自体は別スレッド）"""
+    try:
+        _graph_save_queue.put_nowait((
+            taro_alive.copy(), t_fangs.copy(), t_intestine_lens.copy(), t_diet_pref_grass.copy(), t_diet_pref_bug.copy(), t_diet_pref_meat.copy(),
+            t_muscle_ratio.copy(), t_lung_capas.copy(), t_forestomach_capas.copy(), t_cecum_sizes.copy(), t_microbiome.copy(),
+            t_sizes.copy(), t_speeds.copy(), t_mate_preference.copy(), t_mate_expectation.copy(), t_sex.copy(), t_breeding_phase.copy(),
+            t_keratin_types.copy(), t_keratin_complexities.copy(), t_keratins.copy(), t_aggros.copy(), t_intels.copy(), t_fears.copy(),
+            t_true_stomach_acidities.copy(), t_nerve_densities.copy(), frame_count
+        ))
+    except queue.Full:
+        pass  # 前回の保存がまだ進行中なら今回分はスキップ
 
 if __name__ == '__main__':
     socketio.start_background_task(run_simulation)
